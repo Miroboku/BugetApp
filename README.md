@@ -1,6 +1,7 @@
 # Бюджет — персональний облік витрат для Android
 
-[![Build APK](https://github.com/Miroboku/BugetApp/actions/workflows/build.yml/badge.svg)](https://github.com/Miroboku/BugetApp/actions/workflows/build.yml)
+[![Build & Release APK](https://github.com/Miroboku/BugetApp/actions/workflows/build.yml/badge.svg)](https://github.com/Miroboku/BugetApp/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Miroboku/BugetApp?label=APK%20Release)](https://github.com/Miroboku/BugetApp/releases)
 
 **Бюджет** — це локальний Android-застосунок у стилі **Material You** для швидкого та приватного контролю особистих фінансів. Застосунок автоматично зчитує витрати зі сповіщень **monobank** і **Privat24**, розподіляє їх за категоріями, рахує залишок загального бюджету й лімітів, допомагає відкладати кошти та показує статистику за кожен місяць.
 
@@ -115,30 +116,14 @@ app/src/main/java/com/budget/app/
     Components.kt                   діалоги Material You, вибір категорій, відкладення, іконки
     Strings.kt                      українська та англійська локалізація
     theme/                          палітра Material You та динамічна тема
-.github/workflows/build.yml         автоматична збірка debug APK на GitHub Actions
+.github/workflows/build.yml         автоматична збірка APK та публікація у GitHub Releases
 ```
 
 ---
 
-## Як отримати APK та встановити на телефон
-
-### Варіант 1. Зібрати на GitHub (без Android Studio)
-1. Перейдіть на вкладку **Actions** у цьому репозиторії.
-2. Відкрийте останній успішний запуск **Build APK** (або натисніть **Run workflow**).
-3. Унизу в розділі **Artifacts** завантажте `budget-debug-apk` і розпакуйте `app-debug.apk`.
-4. Перекиньте `app-debug.apk` на телефон і встановіть.
-
-### Варіант 2. Зібрати в Android Studio
-1. Клонуйте репозиторій:
-   ```bash
-   git clone https://github.com/Miroboku/BugetApp.git
-   ```
-2. Відкрийте папку в **Android Studio** → дочекайтеся синхронізації Gradle.
-3. Натисніть **Run ▶** (якщо телефон підключено по USB/Wi-Fi) або **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-
----
-
 ## Перший запуск на телефоні
+
+Завантажте актуальний `.apk` у вкладці [**Releases**](https://github.com/Miroboku/BugetApp/releases) та після встановлення виконайте 3 кроки:
 
 1. Відкрийте **Налаштування** у застосунку → натисніть **Відкрити** біля «Потрібен доступ до сповіщень» → увімкніть **«Бюджет»**.
 2. Вимкніть обмеження фонової роботи: **Налаштування телефона → Застосунки → Бюджет → Батарея → Без обмежень** (важливо для Xiaomi, Samsung та інших оболонок, щоб система не зупиняла службу).
