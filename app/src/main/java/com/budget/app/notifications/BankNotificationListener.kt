@@ -22,9 +22,28 @@ class BankNotificationListener : NotificationListenerService() {
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val extras = n.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
+        val title = (extras.getCharSequence(Notification.EXTRA_TITLE_BIG)
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE))?.toString().orEmpty()
+
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+
+        val primaryBody = when {
+            bigText.isNotBlank() -> bigText
+            lines.isNotEmpty() -> lines.joinToString("\n")
+            else -> normalText
+        }
+        val text = if (subText.isNotBlank() && !primaryBody.contains(subText)) {
+            listOf(primaryBody, subText).filter { it.isNotBlank() }.joinToString("\n")
+        } else {
+            primaryBody
+        }
+
         if (title.isBlank() && text.isBlank()) return
 
         // Один і той самий пуш, оновлений банком, має той самий ключ
