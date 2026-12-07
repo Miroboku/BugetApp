@@ -9,17 +9,18 @@ class TransactionRepository(private val dao: BudgetDao) {
 
     private val categorizer = Categorizer(dao)
 
-    /** Викликається службою сповіщень для кожного пуша банку. */
+    /** Викликається службою сповіщень для кожного пуша банку або Google Wallet. */
     suspend fun handleNotification(
         pkg: String,
         title: String,
         text: String,
         dedupKey: String,
+        notificationSlotKey: String = dedupKey,
         timestamp: Long
     ) {
         val parsed = NotificationParser.parse(pkg, title, text)
 
-        // Повторне сповіщення (оновлення того самого пуша) вже оброблене
+        // Записуємо в журнал усі різні варіанти пушів для прозорості та діагностики
         val inserted = dao.insertRaw(
             RawLogEntity(
                 timestamp = timestamp,
@@ -33,14 +34,39 @@ class TransactionRepository(private val dao: BudgetDao) {
         if (inserted == -1L || parsed == null) return
 
         val rawText = "$title | $text"
-        val windowMs = 60_000L
+        val windowMs = 90_000L
         val nearby = dao.recentTransactionsByAmount(
             amountKopecks = parsed.amountKopecks,
             fromMs = timestamp - windowMs,
             toMs = timestamp + windowMs
         )
 
-        // Якщо Google Wallet і банк (monobank / Privat24) надіслали пуш про ту саму оплату,
+        // 1. Захист від оновлення того самого пуша тим самим банком
+        // (напр. спочатку згорнутий «Київське метро…», за секунду розгорнутий з кешбеком і балансом).
+        val sameSourceMatch = nearby.firstOrNull { existing ->
+            existing.source == parsed.source && (
+                existing.dedupKey.startsWith("$notificationSlotKey|") ||
+                    areSameMerchantUpdate(existing.merchant, parsed.merchant)
+                )
+        }
+        if (sameSourceMatch != null) {
+            // Якщо в оновленому пуші назва мерчанта повніша (без обрізання), оновлюємо її без дубля
+            if (parsed.merchant.length > sameSourceMatch.merchant.length &&
+                sameSourceMatch.merchant != parsed.merchant
+            ) {
+                val categoryId = categorizer.categorize(parsed.merchant) ?: sameSourceMatch.categoryId
+                dao.upgradeTransaction(
+                    id = sameSourceMatch.id,
+                    merchant = parsed.merchant,
+                    source = parsed.source,
+                    rawText = rawText,
+                    categoryId = categoryId
+                )
+            }
+            return
+        }
+
+        // 2. Якщо Google Wallet і банк (monobank / Privat24 тощо) надіслали пуш про ту саму оплату,
         // не дублюємо її та надаємо перевагу чистішій назві мерчанта з банку.
         if (parsed.source == NotificationParser.SOURCE_WALLET) {
             val hasBankMatch = nearby.any {
@@ -70,9 +96,18 @@ class TransactionRepository(private val dao: BudgetDao) {
                 timestamp = timestamp,
                 source = parsed.source,
                 rawText = rawText,
-                dedupKey = dedupKey
+                dedupKey = "$notificationSlotKey|$dedupKey"
             )
         )
+    }
+
+    private fun areSameMerchantUpdate(a: String, b: String): Boolean {
+        val na = a.lowercase().trim()
+        val nb = b.lowercase().trim()
+        if (na == nb) return true
+        if (na.length >= 4 && nb.startsWith(na)) return true
+        if (nb.length >= 4 && na.startsWith(nb)) return true
+        return false
     }
 
     suspend fun addManual(

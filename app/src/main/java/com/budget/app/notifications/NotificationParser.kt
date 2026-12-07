@@ -11,12 +11,14 @@ data class ParsedTx(
 )
 
 /**
- * Розбирає сповіщення про оплати з українських банків і Google Wallet.
- * Підтримує різні формати:
- * - monobank: «🚕 30.00₴» / «Київське метро», іноземну валюту «$12.99 (540.20 ₴)», перекази, оплату частинами;
- * - Privat24: «30.00 грн» у заголовку або тексті, «Списання / Оплата / Зняття / Переказ», скорочений і розгорнутий вигляд;
- * - ПУМБ, Sense Bank, А-Банк, Ощадбанк, Укрсиббанк, izibank;
- * - Google Wallet (UA та EN інтерфейс): «GERC *METRO-KYIV» / «30,00 UAH with monobank ••9351» або «30,00 ₴ за допомогою…».
+ * Розбирає пуші про витрати під усі типові життєві сценарії в Україні:
+ * 1. Оплата в терміналі / NFC (monobank, Privat24, Google Wallet, ПУМБ, Sense, А-Банк, Ощад, Укрсиб, izi, Райф, НоваПей)
+ * 2. Інтернет-оплати та автосписання підписок (у гривні й у валюті з гривневим еквівалентом)
+ * 3. Перекази з картки на картку / за IBAN / за реквізитами (з комісією або без)
+ * 4. Зняття готівки в банкоматах та на касі
+ * 5. Оплата комуналки, мобільного, інтернету, штрафів, податків
+ * 6. Списання за «Оплатою частинами», «Покупкою частинами», «Миттєвою розстрочкою» та кредитами
+ * 7. Витрати з додатковим нарахуванням кешбеку або бонусів в одному пуші (кешбек НЕ блокує розпізнавання витрати!)
  */
 object NotificationParser {
 
@@ -24,12 +26,15 @@ object NotificationParser {
     const val PKG_PRIVAT = "ua.privatbank.ap24"
     const val PKG_WALLET = "com.google.android.apps.walletnfcrel"
     const val PKG_GPAY_LEGACY = "com.google.android.apps.nbu.paisa.user"
+    const val PKG_GMS = "com.google.android.gms" // інколи Google Pay шле NFC-чеки через Google Play Services
     const val PKG_PUMB = "com.fuib.android.spot.online"
     const val PKG_SENSE = "ua.alfabank.mobile.android"
     const val PKG_ABANK = "com.abank.app24"
     const val PKG_OSCHAD = "ua.oschadbank.online"
     const val PKG_UKRSIB = "com.ukrsibbank.client.android"
     const val PKG_IZI = "ua.izibank.app"
+    const val PKG_RAIF = "ua.aval.my"
+    const val PKG_NOVAPAY = "ua.novapay.app"
 
     const val SOURCE_MONO = "monobank"
     const val SOURCE_PRIVAT = "privat24"
@@ -40,6 +45,8 @@ object NotificationParser {
     const val SOURCE_OSCHAD = "oschad"
     const val SOURCE_UKRSIB = "ukrsib"
     const val SOURCE_IZI = "izibank"
+    const val SOURCE_RAIF = "raiffeisen"
+    const val SOURCE_NOVAPAY = "novapay"
 
     /** Які застосунки слухаємо. */
     val SOURCES: Map<String, String> = mapOf(
@@ -47,71 +54,101 @@ object NotificationParser {
         PKG_PRIVAT to SOURCE_PRIVAT,
         PKG_WALLET to SOURCE_WALLET,
         PKG_GPAY_LEGACY to SOURCE_WALLET,
+        PKG_GMS to SOURCE_WALLET,
         PKG_PUMB to SOURCE_PUMB,
         PKG_SENSE to SOURCE_SENSE,
         PKG_ABANK to SOURCE_ABANK,
         PKG_OSCHAD to SOURCE_OSCHAD,
         PKG_UKRSIB to SOURCE_UKRSIB,
-        PKG_IZI to SOURCE_IZI
+        PKG_IZI to SOURCE_IZI,
+        PKG_RAIF to SOURCE_RAIF,
+        PKG_NOVAPAY to SOURCE_NOVAPAY
     )
+
+    // Усі Unicode-пробіли (звичайний, NBSP \u00A0, вузький NBSP \u202F, тонкий \u2009, апостроф)
+    private const val SPACE_CLASS = """[\s\u00A0\u202F\u2007\u2009']"""
+
+    // Варіанти позначення гривні в пушах: ₴, грн, грн., UAH, ГРН
+    private const val UAH_UNIT = """(?:₴|грн\.?|UAH)"""
+
+    // Число суми: «1 250,50», «24 000», «30.00», «85»
+    private const val NUM_PATTERN = """(?:\d{1,3}(?:$SPACE_CLASS+\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"""
 
     // Сума у гривнях після або перед валютою:
-    // 30.00₴, 30,00 UAH, 1 250,50 грн, -86.40 ₴, ₴30.00, (540.20 ₴)
+    // 30.00₴, 30,00 UAH, 1 250,50 грн, -86.40 ₴, −300 грн, ₴30.00, UAH 150.00
     private val uahAmountRegex = Regex(
-        """(?iu)([+\-−–]?)\s*(?:(?:₴|грн\.?|UAH)\s*(\d{1,3}(?:[\s\u00A0']\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)|(\d{1,3}(?:[\s\u00A0']\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:₴|грн\.?|UAH))"""
+        """(?iu)([+\-−–—]?)\s*(?:$UAH_UNIT\s*($NUM_PATTERN)|($NUM_PATTERN)\s*$UAH_UNIT)"""
     )
 
-    // Іноземні суми (наприклад "$12.99", "10.00 EUR", "€5,00"), які треба прибирати з назви мерчанта
+    // Іноземні суми ("$12.99", "10.00 EUR", "€5,00", "45.00 PLN") — для очищення назви мерчанта
     private val foreignAmountRegex = Regex(
-        """(?iu)[+\-−–]?\s*(?:(?:\$|€|£|USD|EUR|PLN|GBP)\s*\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s*(?:\$|€|£|USD|EUR|PLN|GBP))"""
+        """(?iu)[+\-−–—]?\s*(?:(?:\$|€|£|zł|USD|EUR|PLN|GBP|CHF|CZK)\s*$NUM_PATTERN|$NUM_PATTERN\s*(?:\$|€|£|zł|USD|EUR|PLN|GBP|CHF|CZK))"""
     )
 
-    // Суми, перед якими стоїть одне з цих слів (на тому ж рядку), не є сумою самої витрати
+    // Слова перед сумою на ТОМУ Ж фрагменті, які означають, що ця сума — не сама покупка, а залишок/кешбек/ліміт
     private val skipBefore = listOf(
-        "залишок", "баланс", "доступно", "кешбек", "кешбэк", "бонус", "ліміт",
+        "залишок", "баланс", "доступно", "на рахунку", "власні кошти", "кредитні кошти",
+        "кешбек", "кешбэк", "бонус", "нараховано", "ліміт",
         "комісія", "комісії", "курс", "заборгованість", "борг",
         "balance", "available", "cashback", "limit", "fee", "rate"
     )
 
-    // Надходження та поповнення (не рахуємо витратою)
-    private val incomeHints = listOf(
-        "поповнення", "зарахування", "зараховано", "надходження", "отримано",
-        "повернення", "переказ від", "відсотки на залишок", "нараховано відсотки",
-        "нараховано кешбек", "виведено кешбек", "виплата кешбеку", "скасування покупки",
-        "refund", "received", "deposit", "top-up", "top up", "incoming", "credited"
+    // --- ПОДІЇ НАДХОДЖЕННЯ КОШТІВ (ігноруємо як витрату) ---
+    // ВАЖЛИВО: «поповнення мобільного» або «нараховано кешбек 4.92 ₴» у пуші про покупку НЕ є поповненням картки!
+    // Примітка: у Java/Android Regex використовуємо (?iuU) (UNICODE_CHARACTER_CLASS), щоб \b і \s працювали з кирилицею.
+    private val pureIncomeRegex = Regex(
+        "(?iuU)(?:" +
+            "поповнення\\s+(?:картк|рахунк|баланс|від\\b)|" +
+            "^\\s*поповнення\\b(?!\\s*(?:мобільн|телефон|київстар|kyivstar|vodafone|водафон|lifecell|лайф|інтернет|банки|депозит))|" +
+            "\\bзарахування\\b|\\bзараховано\\b|\\bнадходження\\b|" +
+            "\\bотримано\\s+(?:переказ|кошти|платіж|\\d)|" +
+            "\\bпереказ\\s+від\\b|\\bвід\\s*:\\s*|" +
+            "\\bповернення\\s+(?:коштів|покупки|оплати|товару|:)|^\\s*повернення\\b|" +
+            "\\bскасування\\s+(?:покупки|оплати|операції)|" +
+            "\\bвідсотки\\s+на\\s+залишок|\\bвиплата\\s+кешбеку|\\bвиведено\\s+кешбек|" +
+            "\\bзарплата\\b|\\bстипендія\\b|\\bпенсія\\b|\\bсоцвиплат|" +
+            "\\brefund\\b|\\breceived\\s+from\\b|\\bdeposit\\s+from\\b|\\btop[- ]?up\\s+from\\b|\\bcredited\\b" +
+            ")"
     )
 
-    // Внутрішні перекази на власну Банку / конверт / депозит (щоб не списувалося як витрата двічі з відкладеннями)
+    // Внутрішні перекази на власну Банку / Конверт / Скарбничку / Депозит (це заощадження, а не витрата)
     private val internalSavingsHints = listOf(
         "поповнення банки", "переказ на банку", "округлення залишку", "зняття з банки",
-        "відкриття депозиту", "поповнення депозиту"
+        "поповнення конверта", "скарбничк", "відкриття депозиту", "поповнення депозиту"
     )
 
-    // Відхилені операції, 3DS-коди, інформаційні та рекламні пуші
+    // Відхилені операції, 3DS-підтвердження (коли списання ще НЕ відбулося), реклама та інфо-пуші
     private val ignoreHints = listOf(
-        "відхилено", "відмова", "скасовано", "скасування", "відміна", "відмінено",
-        "недостатньо коштів", "перевищено ліміт", "ліміт на інтернет", "інтернет-ліміт",
-        "помилка", "не вдалося", "неуспішн", "заблоковано",
-        "підтвердіть", "підтвердження", "код підтвердження", "одноразовий код", "пароль", "3ds", "3-d secure",
-        "кредитний ліміт", "ліміт збільшено", "ліміт змінено", "обов'язковий платіж", "мінімальний платіж",
-        "виписка", "курс валют", "акція", "пропозиція", "оберіть категорії кешбеку", "кешбек на цей місяць",
-        "запит на оплату", "рахунок на оплату", "очікує підтвердження",
-        "declined", "canceled", "cancelled", "failed", "insufficient", "verification code",
-        "confirm payment", "credit limit", "statement"
+        "відхилено", "відмова", "відмовлено", "не проведено",
+        "недостатньо коштів", "перевищено ліміт", "ліміт на інтернет", "інтернет-ліміт", "підвищте ліміт",
+        "помилка оплати", "не вдалося списати", "неуспішн", "заблоковано",
+        "підтвердіть", "підтвердження оплати", "код підтвердження", "одноразовий код", "нікому не повідомляйте",
+        "пароль підтвердження", "3ds", "3-d secure",
+        "кредитний ліміт змінено", "кредитний ліміт збільшено", "доступний ліміт розстрочки",
+        "нагадування про платіж", "обов'язковий платіж до", "мінімальний платіж до",
+        "виписка за", "курс валют", "оберіть категорії кешбеку", "кешбек на цей місяць",
+        "запит на оплату", "виставлено рахунок", "очікує підтвердження",
+        "declined", "payment failed", "insufficient funds", "verification code",
+        "confirm payment", "do not share this code"
     )
 
-    // Явні маркери витрати (якщо сума не в заголовку і без мінуса)
+    // Явні ознаки списання під різні події:
+    // POS/NFC, інтернет, P2P переказ, IBAN, готівка, комуналка, мобільний, підписка, частинами, кредит, комісія
     private val expenseHints = listOf(
-        "списання", "списано", "оплата", "оплачено", "покупка", "купівля",
-        "знято", "зняття", "витрата", "платіж", "переказ", "відправлено",
-        "оплата частинами", "миттєва розстрочка", "автосписання", "підписка",
-        "with ", "paid ", "payment", "purchase", "за допомогою", "карткою", "з картки"
+        "списання", "списано", "оплата", "оплачено", "покупка", "купівля", "розрахунок",
+        "знято", "зняття", "готівк", "банкомат", "atm",
+        "витрата", "платіж", "комунал", "поповнення мобільного", "поповнення телефону",
+        "переказ на", "переказ з", "переказ за", "переказ коштів", "відправлено", "одержувач", "отримувач",
+        "оплата частинами", "покупка частинами", "миттєва розстрочка", "платіж за кредитом", "погашення кредиту",
+        "автосписання", "автоплатіж", "регулярний платіж", "підписка",
+        "with ", "paid ", "payment", "purchase", "withdrawal", "sent to",
+        "за допомогою", "карткою", "з картки", "з рахунку"
     )
 
     // Рядки з додатковою інформацією, які не є назвою магазину/мерчанта
     private val skipLinePrefixes = listOf(
-        "залишок", "баланс", "доступно", "власні кошти", "кредитні кошти",
-        "кешбек", "кешбэк", "бонус", "комісія", "курс",
+        "залишок", "баланс", "доступно", "на рахунку", "власні кошти", "кредитні кошти",
+        "кешбек", "кешбэк", "нараховано кешбек", "бонус", "комісія", "курс",
         "картка", "карти", "з картки", "рахунок",
         "balance", "available", "cashback", "card", "fee", "rate"
     )
@@ -119,66 +156,77 @@ object NotificationParser {
     // Назви самих застосунків у заголовках, які не потрібно підставляти як мерчанта
     private val genericTitles = setOf(
         "monobank", "mono", "privat24", "приват24", "приватбанк",
-        "google wallet", "гаманець", "google pay", "gpay",
-        "пумб", "pumb", "sense", "sense bank", "sense superapp",
-        "а-банк", "abank", "абанк24", "ощад", "ощад 24/7", "oschad",
-        "ukrsib", "ukrsib online", "izibank", "izi"
+        "google wallet", "гаманець", "google pay", "gpay", "google play services",
+        "пумб", "pumb", "пумб online", "sense", "sense bank", "sense superapp",
+        "а-банк", "abank", "абанк24", "ощад", "ощад 24/7", "oschad", "ощадбанк",
+        "ukrsib", "ukrsib online", "izibank", "izi", "raiffeisen", "райффайзен", "myraif",
+        "novapay", "новапей", "операція за карткою", "транзакція"
     )
 
     private val noise = Regex(
-        "(?iu)списання|списано|оплата|оплачено|покупка|купівля|знято|зняття|витрата|платіж|" +
-            "успішн[аоий]|операція|транзакція|" +
+        "(?iuU)\\b(?:списання|списано|оплачено|розрахунок|знято|зняття|витрата)\\b|" +
+            "\\b(?:оплата|покупка|купівля)\\b(?!\\s+частинами)|" +
+            "\\bплатіж\\b(?!\\s+(?:\\d|за\\b))|" +
+            "\\b(?:успішн[аоийі]|операція|транзакція)\\b|" +
             "(?:за допомогою|with)\\s+[^\\n,;]+|" +
-            "картк(?:а|и|ою)|з картки|рахунок|" +
-            "\\*+\\s*\\d{4}|[•·.]{2,}\\s*\\d{4}|\\d{4}\\*+\\d{4}|" +
-            "(?:залишок|баланс|доступно|кешбек|кешбэк|бонус|комісія|курс)\\s*:?.*"
+            "\\b(?:картк(?:а|и|ою|у)|з\\s+картки|з\\s+рахунку|рахунок)\\b|" +
+            "UA\\d{2}[0-9A-Z]{15,27}|" +
+            "\\d{4}[\\s*•·]+\\d{4}|\\*+\\s*\\d{4}|[•·.]{2,}\\s*\\d{4}|" +
+            "(?:залишок|баланс|доступно|на\\s+рахунку|кешбек|кешбэк|нараховано\\s+кешбек[^,\\n]*|бонус|комісія|курс|власні\\s+кошти|кредитні\\s+кошти)\\s*:?.*"
     )
 
-    // Службові префікси еквайрингу у Google Wallet / банківських виписках (GERC *METRO-KYIV, LIQPAY*...)
+    // Службові префікси еквайрингу у Google Wallet / банківських виписках (GERC *METRO-KYIV, LIQPAY*, WOG*...)
     private val acquirerPrefix = Regex(
-        """(?iu)^(?:(?:gerc|liqpay|wayforpay|wfp|portmone|ipay|fondy|plata|mono|tranzzo|easypay|paypong|upc|tas)\s*[*×·•\-]\s*|fop\s+|фоп\s+)"""
+        """(?iuU)^(?:(?:gerc|liqpay|wayforpay|wfp|portmone|ipay|fondy|plata|mono|tranzzo|easypay|paypong|upc|tas|hutko|platon)\s*[*×·•\-/]\s*|fop\s+|фоп\s+|тов\s+|пп\s+)"""
     )
+
+    // Коди міст/країн у кінці POS-термінальних назв («AROMA KAVA KYIV UA» -> «AROMA KAVA»)
+    private val posLocationSuffix = Regex("""(?iuU)(?:\s+(?:KYIV|KIEV|LVIV|ODESA|ODESSA|DNIPRO|KHARKIV|VINNYTSIA|POLTAVA|ZAPORIZHZHIA))?\s+(?:UA|UKR)\s*$""")
 
     // Емодзі та декоративні символи на початку заголовків monobank («🚕 30.00₴», «🛒 Сільпо»)
-    private val leadingSymbols = Regex("""^[^\p{L}\p{N}]+""")
+    private val leadingSymbols = Regex("""^[^\p{L}\p{N}+]+""")
 
     fun parse(pkg: String, title: String, text: String): ParsedTx? {
         val source = SOURCES[pkg] ?: return null
-        val normTitle = title.trim()
-        val normText = text.trim()
+        val normTitle = sanitizeSpaces(title).trim()
+        val normText = sanitizeSpaces(text).trim()
         if (normTitle.isEmpty() && normText.isEmpty()) return null
+
+        // Для пакету Google Play Services приймаємо ЛИШЕ NFC-чеки оплати Google Pay/Wallet, а не інші системні пуші GMS
+        if (pkg == PKG_GMS && !looksLikeWalletReceipt(normTitle, normText)) return null
 
         val full = "$normTitle\n$normText"
         val lower = full.lowercase(Locale.ROOT)
 
-        // 1. Відсіюємо надходження, скасування, відмови, коди підтвердження та внутрішні Банки
-        if (incomeHints.any { lower.contains(it) } ||
-            ignoreHints.any { lower.contains(it) } ||
-            internalSavingsHints.any { lower.contains(it) }
-        ) {
+        // 1. Перевіряємо відмови, 3DS-коди та внутрішні Банки/Конверти
+        if (ignoreHints.any { lower.contains(it) } || internalSavingsHints.any { lower.contains(it) }) {
             return null
         }
 
-        // 2. Шукаємо всі суми у гривнях, пропускаючи залишок / баланс / кешбек / комісію / ліміт
-        val allUahMatches = uahAmountRegex.findAll(full).toList()
-        val match = allUahMatches.firstOrNull { m ->
-            val end = m.range.first.coerceAtMost(lower.length)
-            // Беремо контекст лише з поточного рядка перед сумою, щоб слово «Залишок» з іншого рядка не заважало
-            val lineStart = lower.lastIndexOf('\n', (end - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
-            val windowStart = maxOf(lineStart, end - 30)
-            val beforeOnLine = lower.substring(windowStart, end)
+        // Якщо немає явного маркера списання зі знаком «-», відсіюємо поповнення/зарахування/повернення
+        val hasExplicitExpensePhrase = lower.contains("списання") || lower.contains("списано") ||
+            lower.contains("оплата ") || lower.contains("покупка ") || lower.contains("переказ на ") ||
+            lower.contains("поповнення мобільного") || lower.contains("поповнення телефону")
+        if (!hasExplicitExpensePhrase && pureIncomeRegex.containsMatchIn(full)) {
+            return null
+        }
 
-            // Також перевіряємо, чи весь цей рядок не починається зі слова «Залишок / Кешбек / Баланс»
-            val fullLinePrefix = lower.substring(lineStart, end).trimStart()
-            skipBefore.none { beforeOnLine.contains(it) || fullLinePrefix.startsWith(it) }
-        } ?: return null
+        // 2. Знаходимо суму операції у гривнях, пропускаючи суми залишку, кешбеку, комісії та ліміту
+        val allUahMatches = uahAmountRegex.findAll(full).toList()
+        val match = allUahMatches.firstOrNull { m -> !isNonExpenseAmountContext(full, lower, m) }
+            ?: return null
 
         val sign = match.groupValues[1]
         if (sign == "+") return null
 
-        // Перевіряємо, чи немає явного «+» безпосередньо перед дужкою або валютою, напр. «+$10 (+415.00 ₴)»
-        val charBefore = full.getOrNull(match.range.first - 1)
-        if (charBefore == '+') return null
+        // Перевіряємо, чи немає «+» перед відкриваючою дужкою або пробілом перед сумою: «+$10 (+415.00 ₴)» / «+ 500 ₴»
+        val idxBefore = (match.range.first - 1).coerceAtLeast(0)
+        val prefixChars = full.substring((match.range.first - 3).coerceAtLeast(0), match.range.first)
+        if (full.getOrNull(idxBefore) == '+' || prefixChars.contains('+')) return null
+
+        // Перевіряємо, чи заголовок сам по собі не починається з «+» (напр. «💰 +500.00₴»)
+        val strippedTitle = leadingSymbols.replace(normTitle, "")
+        if (strippedTitle.startsWith("+")) return null
 
         val rawNumber = match.groupValues[2].ifEmpty { match.groupValues[3] }
         val amount = toKopecks(rawNumber) ?: return null
@@ -187,23 +235,22 @@ object NotificationParser {
         val hasMinus = sign.isNotEmpty()
         val amountInTitle = match.range.first < normTitle.length
         val hasExpenseHint = expenseHints.any { lower.contains(it) }
-        val hasCardMask = full.contains("••") || full.contains("**") || Regex("""\*\d{4}""").containsMatchIn(full)
+        val hasCardMask = full.contains("••") || full.contains("**") ||
+            Regex("""(?:\*|\bкартк\S*\s+)\d{4}""", RegexOption.IGNORE_CASE).containsMatchIn(full)
         val hasBalanceContext = lower.contains("залишок") || lower.contains("баланс") ||
-            lower.contains("доступно") || lower.contains("balance")
+            lower.contains("доступно") || lower.contains("balance") || lower.contains("кешбек")
 
-        val isWalletPkg = pkg == PKG_WALLET || pkg == PKG_GPAY_LEGACY
+        val isWalletPkg = pkg == PKG_WALLET || pkg == PKG_GPAY_LEGACY || pkg == PKG_GMS
 
-        // 3. Визначаємо, чи це дійсно витрата, враховуючи всі варіанти пушів без слова «оплата» і без «-»
+        // 3. Визначаємо, чи це витрата під усі можливі формати пушів:
+        // - POS / NFC без слова «оплата» і без мінуса («🚕 30.00₴» / «Київське метро»)
+        // - Мерчант у заголовку, сума в тексті («🛒 АТБ» / «189.00 ₴»)
+        // - Списання з «-», зі словами «оплата/списання/зняття/переказ/платіж/частинами/підписка»
+        // - Однорядковий чек банку із залишком або маскою картки («150.00 грн Сільпо Картка *1234»)
         val isExpense = when {
             isWalletPkg ->
                 hasMinus || hasExpenseHint || hasCardMask || (normTitle.isNotBlank() && !amountInTitle)
             else ->
-                // У банках (monobank, Privat24, ПУМБ, Sense, А-Банк та ін.) пуш про покупку може бути:
-                // а) зі знаком «-»: «-150.00 грн»
-                // б) зі словами «оплата/списання/покупка/переказ...»
-                // в) сума в заголовку + магазин у тексті: «🚕 30.00₴» / «Київське метро»
-                // г) магазин у заголовку + сума першим рядком у тексті: «Сільпо» / «245.80 ₴\nЗалишок: ...»
-                // д) сума + згадка маски картки або залишку після операції
                 hasMinus ||
                     hasExpenseHint ||
                     (amountInTitle && normText.isNotBlank()) ||
@@ -221,6 +268,46 @@ object NotificationParser {
         return ParsedTx(amount, merchant, source)
     }
 
+    /**
+     * Перевіряє, чи знайдена сума належить до поля «Залишок / Баланс / Кешбек / Комісія / Ліміт»,
+     * працюючи коректно навіть коли весь пуш записаний В ОДИН РЯДОК через крапки або крапку з комою:
+     * напр. «Оплата 150.00 грн. Сільпо. Кешбек 3.00 грн. Залишок 5 000.00 грн».
+     */
+    private fun isNonExpenseAmountContext(full: String, lower: String, m: MatchResult): Boolean {
+        val end = m.range.first.coerceAtMost(lower.length)
+        // Межа поточного речення/сегмента: перенос рядка, крапка з пробілом, крапка з комою, вертикальна риска або «•»
+        var clauseStart = 0
+        for (i in (end - 1) downTo 0) {
+            val ch = full[i]
+            if (ch == '\n' || ch == ';' || ch == '|' || ch == '•') {
+                clauseStart = i + 1
+                break
+            }
+            if (ch == '.' && (i + 1 >= full.length || full[i + 1].isWhitespace())) {
+                clauseStart = i + 1
+                break
+            }
+        }
+        val clauseBefore = lower.substring(clauseStart, end).trimStart()
+        val nearWindow = lower.substring(maxOf(clauseStart, end - 32), end)
+        return skipBefore.any { word ->
+            nearWindow.contains(word) || clauseBefore.startsWith(word)
+        }
+    }
+
+    private fun looksLikeWalletReceipt(title: String, text: String): Boolean {
+        val lowerText = text.lowercase(Locale.ROOT)
+        return title.isNotBlank() &&
+            uahAmountRegex.containsMatchIn(text) &&
+            (text.contains("••") || lowerText.contains("with ") || lowerText.contains("за допомогою"))
+    }
+
+    private fun sanitizeSpaces(s: String): String =
+        s.replace('\u00A0', ' ')
+            .replace('\u202F', ' ')
+            .replace('\u2009', ' ')
+            .replace('\u2007', ' ')
+
     private fun isMerchantTitle(title: String): Boolean {
         val cleaned = clean(leadingSymbols.replace(title, ""))
         if (cleaned.isBlank()) return false
@@ -228,7 +315,7 @@ object NotificationParser {
     }
 
     private fun toKopecks(raw: String): Long? {
-        val clean = raw.replace(Regex("[\\s\\u00A0']"), "").replace(',', '.')
+        val clean = raw.replace(Regex(SPACE_CLASS), "").replace(',', '.')
         return clean.toBigDecimalOrNull()
             ?.multiply(BigDecimal(100))
             ?.setScale(0, RoundingMode.HALF_UP)
@@ -246,28 +333,60 @@ object NotificationParser {
         return extractBankMerchant(title, text, matches)
     }
 
-    // Витягує чисту назву магазину/отримувача з тексту або заголовка пуша
+    // Витягує чисту назву магазину / послуги / отримувача з тексту або заголовка пуша
     private fun extractBankMerchant(title: String, text: String, matches: List<MatchResult>): String {
-        val candidateLines = text.lines()
+        // Розбиваємо як за переносами рядків, так і за « • » / « | », якщо банк склеїв пуш в один рядок
+        val rawSegments = text.lines()
+            .flatMap { line -> line.split(" | ", " • ") }
             .map { it.trim() }
-            .filter { line ->
-                val l = line.lowercase(Locale.ROOT)
-                line.isNotBlank() && skipLinePrefixes.none { l.startsWith(it) }
+            .filter { seg ->
+                val l = seg.lowercase(Locale.ROOT)
+                seg.isNotBlank() && skipLinePrefixes.none { l.startsWith(it) }
             }
 
-        for (line in candidateLines) {
-            val cleanedLine = stripAmountsAndNoise(line, matches)
-            if (cleanedLine.isNotBlank() && cleanedLine.lowercase(Locale.ROOT) !in genericTitles) {
-                return cleanedLine
+        for (seg in rawSegments) {
+            val cleanedSeg = stripAmountsAndNoise(seg, matches)
+            if (cleanedSeg.isNotBlank() && cleanedSeg.lowercase(Locale.ROOT) !in genericTitles) {
+                return mapSpecialEventLabel(cleanedSeg, "$title\n$text")
             }
         }
 
         val cleanedTitle = stripAmountsAndNoise(title, matches)
         if (cleanedTitle.isNotBlank() && cleanedTitle.lowercase(Locale.ROOT) !in genericTitles) {
-            return cleanedTitle
+            return mapSpecialEventLabel(cleanedTitle, "$title\n$text")
         }
 
-        return "Оплата"
+        return fallbackEventName("$title\n$text")
+    }
+
+    private fun mapSpecialEventLabel(candidate: String, full: String): String {
+        val lower = full.lowercase(Locale.ROOT)
+        // Якщо після очищення лишилось надто загальне слово типу «Готівка» або «Банкомат» — робимо читабельним
+        if (candidate.length <= 2) return fallbackEventName(full)
+        if ((lower.contains("зняття готівки") || lower.contains("банкомат")) &&
+            candidate.lowercase(Locale.ROOT) in setOf("готівки", "готівка", "банкомат", "в банкоматі")
+        ) {
+            return "Зняття готівки"
+        }
+        return candidate
+    }
+
+    private fun fallbackEventName(full: String): String {
+        val lower = full.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("зняття") || lower.contains("готівк") || lower.contains("банкомат") || lower.contains("atm") ->
+                "Зняття готівки"
+            lower.contains("оплата частинами") || lower.contains("покупка частинами") || lower.contains("розстрочк") ->
+                "Оплата частинами"
+            lower.contains("поповнення мобільного") || lower.contains("поповнення телефону") ->
+                "Поповнення мобільного"
+            lower.contains("комунал") ->
+                "Комунальні послуги"
+            lower.contains("переказ") ->
+                "Переказ з картки"
+            else ->
+                "Оплата"
+        }
     }
 
     private fun stripAmountsAndNoise(input: String, matches: List<MatchResult>): String {
@@ -276,23 +395,34 @@ object NotificationParser {
         s = uahAmountRegex.replace(s, " ")
         s = foreignAmountRegex.replace(s, " ")
         s = noise.replace(s, " ")
-        // Порожні дужки після видалення еквіваленту суми, напр. «Spotify ( )»
         s = s.replace(Regex("""\(\s*\)"""), " ")
         return cleanMerchant(s)
     }
 
     private fun cleanMerchant(raw: String): String {
         var s = leadingSymbols.replace(raw.trim(), "")
-        // Прибираємо багатокрапку в кінці скорочених пушів («Київське метро…» -> «Київське метро»)
         s = s.replace("…", " ").replace("...", " ")
         val withoutAcquirer = acquirerPrefix.replace(s, "").trim()
         if (withoutAcquirer.length >= 2) {
             s = withoutAcquirer
         }
+        val withoutCountry = posLocationSuffix.replace(s, "").trim()
+        if (withoutCountry.length >= 3) {
+            s = withoutCountry
+        }
         return clean(s)
     }
 
-    private fun clean(s: String): String =
-        s.replace(Regex("\\s+"), " ")
-            .trim(' ', ',', '.', ':', ';', '-', '–', '—', '•', '·', '*', '/', '\\', '(', ')', '«', '»', '"')
+    private fun clean(s: String): String {
+        val trimmed = s.replace(Regex("\\s+"), " ")
+            .trim(' ', ',', '.', ':', ';', '-', '–', '—', '•', '·', '*', '/', '\\', '«', '»', '"')
+        // Прибираємо зовнішні дужки лише якщо одна з них залишилась непарною на краю рядка
+        val openCount = trimmed.count { it == '(' }
+        val closeCount = trimmed.count { it == ')' }
+        return if (openCount != closeCount) {
+            trimmed.trim('(', ')', ' ')
+        } else {
+            trimmed
+        }
+    }
 }
