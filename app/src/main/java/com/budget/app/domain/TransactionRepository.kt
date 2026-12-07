@@ -32,6 +32,36 @@ class TransactionRepository(private val dao: BudgetDao) {
         )
         if (inserted == -1L || parsed == null) return
 
+        val rawText = "$title | $text"
+        val windowMs = 60_000L
+        val nearby = dao.recentTransactionsByAmount(
+            amountKopecks = parsed.amountKopecks,
+            fromMs = timestamp - windowMs,
+            toMs = timestamp + windowMs
+        )
+
+        // Якщо Google Wallet і банк (monobank / Privat24) надіслали пуш про ту саму оплату,
+        // не дублюємо її та надаємо перевагу чистішій назві мерчанта з банку.
+        if (parsed.source == NotificationParser.SOURCE_WALLET) {
+            val hasBankMatch = nearby.any {
+                it.source != NotificationParser.SOURCE_WALLET && it.source != "manual"
+            }
+            if (hasBankMatch) return
+        } else {
+            val walletTx = nearby.firstOrNull { it.source == NotificationParser.SOURCE_WALLET }
+            if (walletTx != null) {
+                val categoryId = categorizer.categorize(parsed.merchant) ?: walletTx.categoryId
+                dao.upgradeTransaction(
+                    id = walletTx.id,
+                    merchant = parsed.merchant,
+                    source = parsed.source,
+                    rawText = rawText,
+                    categoryId = categoryId
+                )
+                return
+            }
+        }
+
         dao.insertTransaction(
             TransactionEntity(
                 amountKopecks = parsed.amountKopecks,
@@ -39,7 +69,7 @@ class TransactionRepository(private val dao: BudgetDao) {
                 categoryId = categorizer.categorize(parsed.merchant),
                 timestamp = timestamp,
                 source = parsed.source,
-                rawText = "$title | $text",
+                rawText = rawText,
                 dedupKey = dedupKey
             )
         )

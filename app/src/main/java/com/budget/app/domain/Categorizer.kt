@@ -7,7 +7,8 @@ class Categorizer(private val dao: BudgetDao) {
 
     // Стартовий словник: ключове слово мерчанта -> назва категорії
     private val defaults: Map<String, String> = mapOf(
-        "метро" to "Проїзд", "метрополітен" to "Проїзд", "київ цифровий" to "Проїзд",
+        "метро" to "Проїзд", "метрополітен" to "Проїзд", "metro-kyiv" to "Проїзд",
+        "metro kyiv" to "Проїзд", "kyiv metro" to "Проїзд", "київ цифровий" to "Проїзд",
         "kyiv digital" to "Проїзд", "easyway" to "Проїзд", "uklon" to "Проїзд",
         "bolt" to "Проїзд", "hopa" to "Проїзд", "хопа" to "Проїзд",
         "укрзалізниця" to "Проїзд", "маршрутк" to "Проїзд", "транспорт" to "Проїзд",

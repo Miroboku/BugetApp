@@ -50,6 +50,28 @@ interface BudgetDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTransaction(t: TransactionEntity): Long
 
+    @Query(
+        "SELECT * FROM transactions WHERE amountKopecks = :amountKopecks " +
+            "AND timestamp BETWEEN :fromMs AND :toMs ORDER BY timestamp ASC"
+    )
+    suspend fun recentTransactionsByAmount(
+        amountKopecks: Long,
+        fromMs: Long,
+        toMs: Long
+    ): List<TransactionEntity>
+
+    @Query(
+        "UPDATE transactions SET merchant = :merchant, source = :source, " +
+            "rawText = :rawText, categoryId = :categoryId WHERE id = :id"
+    )
+    suspend fun upgradeTransaction(
+        id: Long,
+        merchant: String,
+        source: String,
+        rawText: String,
+        categoryId: Long?
+    )
+
     @Query("SELECT * FROM transactions WHERE timestamp >= :from ORDER BY timestamp DESC")
     fun transactionsSince(from: Long): Flow<List<TransactionEntity>>
 
